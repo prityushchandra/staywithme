@@ -14,6 +14,7 @@ export interface PlatformOverview {
   hosts: number;
   listingsByStatus: Record<string, number>;
   totalListings: number;
+  liveListings: number;
   views: number;
   whatsappClicks: number;
   saves: number;
@@ -30,7 +31,7 @@ export interface TopListing {
 export interface TopHost {
   hostId: string;
   name: string | null;
-  email: string;
+  email: string | null;
   listings: number;
   views: number;
 }
@@ -39,11 +40,13 @@ export function getPlatformOverview(): Promise<PlatformOverview> {
   return memo("admin-overview", TTL, _getPlatformOverview);
 }
 async function _getPlatformOverview(): Promise<PlatformOverview> {
-  const [users, hosts, statusGroups, eventGroups] = await Promise.all([
+  const [users, hosts, statusGroups, eventGroups, liveListings, saves] = await Promise.all([
     prisma.user.count(),
     prisma.user.count({ where: { roles: { has: "HOST" } } }),
     prisma.listing.groupBy({ by: ["status"], _count: true }),
     prisma.analyticsEvent.groupBy({ by: ["type"], _count: true }),
+    prisma.listing.count({ where: { status: "PUBLISHED", isVisible: true } }),
+    prisma.wishlist.count(),
   ]);
 
   const listingsByStatus: Record<string, number> = {};
@@ -61,9 +64,10 @@ async function _getPlatformOverview(): Promise<PlatformOverview> {
     hosts,
     listingsByStatus,
     totalListings,
+    liveListings,
     views: eventCount("VIEW"),
     whatsappClicks: eventCount("WHATSAPP_CLICK"),
-    saves: eventCount("WISHLIST_ADD"),
+    saves,
   };
 }
 
@@ -123,64 +127,30 @@ export interface TrafficMetrics {
   unique24h: number;
   unique7d: number;
   unique30d: number;
-  registeredUsers: number;
-  /** % of unique visitors who became registered users (landed → signed up). */
-  signupConversion: number;
+  signedInVisitors: number;
+  signedInShare: number;
 }
 
 export function getTrafficMetrics(): Promise<TrafficMetrics> {
   return memo("admin-traffic", TTL, _getTrafficMetrics);
 }
 async function _getTrafficMetrics(): Promise<TrafficMetrics> {
-  // One round-trip for all-time + rolling windows. ::int keeps COUNT() as a JS
-  // number (not BigInt), which serialises cleanly to the client component.
-  const [rows, registeredUsers] = await Promise.all([
-    prisma.$queryRaw<Array<{ scope: string; uniques: number; visits: number }>>`
-      SELECT 'all' AS scope,
-             COUNT(DISTINCT "visitorId")::int AS uniques,
-             COUNT(*)::int AS visits
-        FROM "AnalyticsEvent"
-       WHERE type = 'PAGE_VIEW' AND "visitorId" IS NOT NULL
-      UNION ALL
-      SELECT '24h',
-             COUNT(DISTINCT "visitorId")::int,
-             COUNT(*)::int
-        FROM "AnalyticsEvent"
-       WHERE type = 'PAGE_VIEW' AND "visitorId" IS NOT NULL
-         AND "createdAt" >= NOW() - INTERVAL '24 hours'
-      UNION ALL
-      SELECT '7d',
-             COUNT(DISTINCT "visitorId")::int,
-             COUNT(*)::int
-        FROM "AnalyticsEvent"
-       WHERE type = 'PAGE_VIEW' AND "visitorId" IS NOT NULL
-         AND "createdAt" >= NOW() - INTERVAL '7 days'
-      UNION ALL
-      SELECT '30d',
-             COUNT(DISTINCT "visitorId")::int,
-             COUNT(*)::int
-        FROM "AnalyticsEvent"
-       WHERE type = 'PAGE_VIEW' AND "visitorId" IS NOT NULL
-         AND "createdAt" >= NOW() - INTERVAL '30 days'
-    `,
-    prisma.user.count(),
-  ]);
-
-  const by = (scope: string) => rows.find((r) => r.scope === scope);
-  const uniqueVisitors = by("all")?.uniques ?? 0;
-  const signupConversion =
-    uniqueVisitors > 0
-      ? Math.round((registeredUsers / uniqueVisitors) * 1000) / 10
-      : 0;
-
+  // The numerator and denominator describe the same browser cohort. Account
+  // totals cannot measure signup conversion, especially for returning users.
+  const [row] = await prisma.$queryRaw<Array<Omit<TrafficMetrics, "signedInShare">>>`
+    SELECT COUNT(DISTINCT "visitorId")::int AS "uniqueVisitors",
+           COUNT(*)::int AS visits,
+           COUNT(DISTINCT "visitorId") FILTER (WHERE "createdAt" >= NOW() - INTERVAL '24 hours')::int AS "unique24h",
+           COUNT(DISTINCT "visitorId") FILTER (WHERE "createdAt" >= NOW() - INTERVAL '7 days')::int AS "unique7d",
+           COUNT(DISTINCT "visitorId") FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int AS "unique30d",
+           COUNT(DISTINCT "visitorId") FILTER (WHERE "userId" IS NOT NULL)::int AS "signedInVisitors"
+      FROM "AnalyticsEvent"
+     WHERE type = 'PAGE_VIEW' AND "visitorId" IS NOT NULL
+  `;
+  if (!row) throw new Error("Traffic aggregation returned no result.");
   return {
-    uniqueVisitors,
-    visits: by("all")?.visits ?? 0,
-    unique24h: by("24h")?.uniques ?? 0,
-    unique7d: by("7d")?.uniques ?? 0,
-    unique30d: by("30d")?.uniques ?? 0,
-    registeredUsers,
-    signupConversion,
+    ...row,
+    signedInShare: row.uniqueVisitors > 0 ? Math.round(row.signedInVisitors / row.uniqueVisitors * 1000) / 10 : 0,
   };
 }
 

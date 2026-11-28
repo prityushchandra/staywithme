@@ -39,26 +39,26 @@ export default async function AdminDashboard() {
   ]);
 
   const pending = overview.listingsByStatus.PENDING ?? 0;
-  const published = overview.listingsByStatus.PUBLISHED ?? 0;
+  const published = overview.liveListings;
   const allCaughtUp = pending === 0 && pendingReviews === 0 && pendingBookings === 0;
 
   const kpis = [
-    { label: "Users", value: overview.users, sub: `${overview.hosts} hosts`, Icon: Users },
+    { label: "Users", value: overview.users, sub: `${overview.hosts} host accounts`, Icon: Users },
     { label: "Listings", value: overview.totalListings, sub: `${published} live · ${pending} pending`, Icon: Home },
-    { label: "Views", value: overview.views, Icon: Eye },
-    { label: "Inquiries", value: overview.whatsappClicks, Icon: MessageCircle },
-    { label: "Wishlist saves", value: overview.saves, Icon: Heart },
+    { label: "Listing views", value: overview.views, sub: "tracked view events", Icon: Eye },
+    { label: "WhatsApp clicks", value: overview.whatsappClicks, sub: "contact button taps", Icon: MessageCircle },
+    { label: "Wishlist saves", value: overview.saves, sub: "currently saved", Icon: Heart },
   ];
 
   const trafficCards = [
-    { label: "Unique visitors", value: traffic.uniqueVisitors, sub: "all time", Icon: Globe },
-    { label: "Total visits", value: traffic.visits, sub: "browsing sessions", Icon: Footprints },
+    { label: "Unique browsers", value: traffic.uniqueVisitors, sub: "all time", Icon: Globe },
+    { label: "Recorded visits", value: traffic.visits, sub: "tracked tab sessions", Icon: Footprints },
     { label: "Visitors · 24h", value: traffic.unique24h, sub: "last 24 hours", Icon: Globe },
     { label: "Visitors · 7d", value: traffic.unique7d, sub: "last 7 days", Icon: Globe },
     {
-      label: "Signup conversion",
-      value: `${traffic.signupConversion}%`,
-      sub: `${traffic.registeredUsers} of ${traffic.uniqueVisitors} landed`,
+      label: "Signed-in share",
+      value: `${traffic.signedInShare}%`,
+      sub: `${traffic.signedInVisitors} of ${traffic.uniqueVisitors} browsers`,
       Icon: UserPlus,
     },
   ];
@@ -158,16 +158,16 @@ export default async function AdminDashboard() {
           <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
             Earnings
           </h2>
-          <Link href="/admin/earnings" className="text-sm font-medium text-brand hover:underline">
-            View charts →
+          <Link href="/admin/pnl" className="text-sm font-medium text-brand hover:underline">
+            Open P&amp;L →
           </Link>
         </div>
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {[
-            { label: "Total earnings", value: formatINR(earnings.totalPaise), sub: "confirmed revenue" },
-            { label: "This month", value: formatINR(earnings.thisMonthPaise), sub: "by check-in" },
-            { label: "This year", value: formatINR(earnings.thisYearPaise), sub: "year-to-date" },
-            { label: "Confirmed bookings", value: earnings.bookingsCount.toLocaleString("en-IN"), sub: "direct + offline + Airbnb" },
+            { label: "Total revenue", value: formatINR(earnings.totalPaise), sub: "all months included in P&L" },
+            { label: "This month", value: formatINR(earnings.thisMonthPaise), sub: "allocated by stay nights" },
+            { label: "Financial year", value: formatINR(earnings.thisYearPaise), sub: earnings.financialYear },
+            { label: "Recorded bookings", value: earnings.bookingsCount.toLocaleString("en-IN"), sub: "confirmed guest + manual stays" },
           ].map((k) => (
             <div key={k.label} className="min-w-0 rounded-xl border p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -178,12 +178,16 @@ export default async function AdminDashboard() {
             </div>
           ))}
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Revenue matches P&amp;L, including guest bookings, manual stays and recorded Airbnb earnings.
+          These are recorded revenue totals, including confirmed future stays, not bank settlements.
+        </p>
       </section>
 
       {/* Traffic — includes anonymous visitors who never sign up */}
       <section>
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Traffic — visitors who landed
+          Traffic — tracked browsers
         </h2>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
           {trafficCards.map((k) => (
@@ -197,8 +201,8 @@ export default async function AdminDashboard() {
           ))}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          Counts every browser that lands on the site — not just people who click
-          “Get started”. Unique visitors are de-duplicated by an anonymous cookie.
+          Browsers are de-duplicated by an anonymous cookie; one person using multiple devices can count more than once.
+          Signed-in share measures browsers with a visit recorded while logged in, not new signups.
         </p>
       </section>
 

@@ -3,6 +3,10 @@
   "regions": ["bom1"],
   "crons": [
     {
+      "path": "/api/cron/arrivals",
+      "schedule": "30 5 * * *"
+    },
+    {
       "path": "/api/cron/reminders",
       "schedule": "0 9 * * *"
     }

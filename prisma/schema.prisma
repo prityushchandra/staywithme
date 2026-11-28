@@ -85,6 +85,40 @@ model User {
   wishlists Wishlist[]
   reviews   Review[]
   bookings  Booking[]
+  pushSubscriptions AdminPushSubscription[]
+}
+
+model AdminPushSubscription {
+  id                  String    @id @default(cuid())
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint            String    @unique
+  p256dh              String
+  auth                String
+  arrivalReminders    Boolean   @default(false)
+  lastTestAttemptAt   DateTime?
+  lastTestSentAt      DateTime?
+  testConfirmedAt     DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  deliveries          ArrivalPushDelivery[]
+
+  @@index([userId])
+}
+
+model ArrivalPushDelivery {
+  id             String                @id @default(cuid())
+  subscriptionId String
+  subscription   AdminPushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  bookingKey     String
+  arrivalDate    DateTime              @db.Date
+  claimId        String?
+  lockedUntil    DateTime?
+  sentAt         DateTime?
+  createdAt      DateTime              @default(now())
+
+  @@unique([subscriptionId, bookingKey, arrivalDate])
+  @@index([arrivalDate])
 }
 
 model Account {
