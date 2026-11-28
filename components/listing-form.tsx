@@ -874,7 +874,7 @@ export function ListingForm({
                 <RadioGroupItem value={p.policy} />
                 <span className="text-sm font-medium">{p.title}</span>
               </span>
-              <span className="text-xs text-muted-foreground">{p.description}</span>
+              <span className="whitespace-pre-line break-words text-xs text-muted-foreground">{p.description}</span>
             </label>
           ))}
         </RadioGroup>

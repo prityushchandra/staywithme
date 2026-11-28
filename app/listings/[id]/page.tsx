@@ -354,7 +354,7 @@ export default async function ListingPage({
                   <p className="text-sm font-medium text-foreground">
                     {policyText?.title ?? listing.cancellationPolicy}
                   </p>
-                  <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  <p className="mt-1 whitespace-pre-line break-words text-sm leading-relaxed text-muted-foreground">
                     {policyText?.description ??
                       "Cancellation terms are confirmed with the platform over WhatsApp."}
                   </p>
