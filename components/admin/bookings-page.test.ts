@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminBookingsPage } from "./bookings-page";
@@ -14,6 +14,7 @@ const db = vi.hoisted(() => ({
   redirect: vi.fn(() => { throw new Error("redirect"); }),
   receipt: vi.fn(),
   review: vi.fn(),
+  manualEdit: vi.fn(), guestEdit: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({ prisma: db }));
@@ -26,7 +27,12 @@ vi.mock("@/components/admin/offline-booking-form", () => ({
   OfflineBookingForm: () => createElement("div", null, "Offline booking form"),
   OfflineBookingActions: () => null,
 }));
-vi.mock("@/components/admin/offline-booking-edit", () => ({ OfflineBookingEdit: () => null }));
+vi.mock("@/components/admin/offline-booking-edit", () => ({ OfflineBookingEdit: (props: unknown) => {
+  db.manualEdit(props); return createElement("button", null, "Edit manual booking");
+} }));
+vi.mock("@/components/admin/guest-booking-edit", () => ({ GuestBookingEdit: (props: unknown) => {
+  db.guestEdit(props); return createElement("button", null, "Edit guest booking");
+} }));
 vi.mock("@/components/admin/send-receipt-button", () => ({
   SendReceiptButton: (props: { receiptUrl: string; chatLink: string | null; message: string; fileName: string }) => {
     db.receipt(props);
@@ -35,9 +41,9 @@ vi.mock("@/components/admin/send-receipt-button", () => ({
 }));
 vi.mock("@/components/admin/booking-actions", () => ({ BookingActions: () => null }));
 vi.mock("@/components/admin/online-booking-review", () => ({
-  OnlineBookingReview: ({ booking }: { booking: { guestName: string } }) => {
+  OnlineBookingReview: ({ booking, children }: { booking: { guestName: string }; children?: ReactNode }) => {
     db.review(booking);
-    return createElement("div", null, `Approval request: ${booking.guestName}`);
+    return createElement("div", null, `Approval request: ${booking.guestName}`, children);
   },
 }));
 
@@ -85,6 +91,20 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("unified booking search", () => {
+  it("offers flat editing on guest and cancelled manual bookings", async () => {
+    db.booking.findMany.mockResolvedValue([booking]);
+    db.offlineBooking.findMany.mockResolvedValue([{ ...manualBooking, status: "CANCELLED" }]);
+    const html = renderToStaticMarkup(await AdminBookingsPage({ kind: "search", searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Edit guest booking");
+    expect(html).toContain("Edit manual booking");
+    expect(html).toMatch(/>Flat<\/dt><dd[^>]*>908, B<\/dd>/);
+    for (const edit of [db.manualEdit, db.guestEdit]) {
+      expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+        listings: [{ id: listing.id, label: "908, B" }],
+        booking: expect.objectContaining({ listingId: listing.id, updatedAt: expect.any(String) }),
+      }));
+    }
+  });
   it("labels dates and payment amounts separately for guest and manual booking details", async () => {
     db.booking.findMany.mockResolvedValue([{ ...booking, amountPaid: 1000000, reasonForVisit: "Work trip\nLate arrival" }]);
     db.offlineBooking.findMany.mockResolvedValue([manualBooking]);
@@ -356,6 +376,10 @@ describe("separate admin booking tabs", () => {
     }));
     expect(html).toContain("Guest bookings");
     expect(html).toContain("Approval request: Waiting Guest");
+    expect(db.guestEdit).toHaveBeenCalledWith(expect.objectContaining({
+      booking: expect.objectContaining({ id: "paid-request", listingId: listing.id }),
+      listings: [{ id: listing.id, label: "908, B" }],
+    }));
     expect(db.review).toHaveBeenCalledWith(expect.objectContaining({
       receiptUrl: "/api/receipts/booking/paid-request?t=example-token",
       receiptFileName: "booking_receipt_waiting_guest_2026-11-02.pdf",

@@ -3,7 +3,7 @@ import { revalidateTag } from "next/cache";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { addBlock, removeBlock, toUtcDate, getActiveBlocks } from "@/lib/availability";
+import { addBlock, removeBlock, toUtcDate, getBlocks } from "@/lib/availability";
 import { clearMemo } from "@/lib/memo";
 
 const createSchema = z.object({
@@ -29,8 +29,8 @@ async function assertOwner(listingId: string) {
   return { session };
 }
 
-// Active blocks for a listing (admin/owner only) — powers the date picker in
-// the offline booking form so booked dates are visibly unavailable.
+// Admin/owner calendars include past stays and identify the edited booking's
+// own block without hiding other reservations with exactly the same dates.
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -39,13 +39,14 @@ export async function GET(
   const ctx = await assertOwner(id);
   if ("error" in ctx) return NextResponse.json({ error: ctx.error }, { status: ctx.status });
 
-  const blocks = await getActiveBlocks(id);
+  const blocks = await getBlocks(id);
   return NextResponse.json({
     blocks: blocks.map((b) => ({
+      id: b.id,
       startDate: b.startDate.toISOString(),
       endDate: b.endDate.toISOString(),
     })),
-  });
+  }, { headers: { "Cache-Control": "no-store, private" } });
 }
 
 // Add a block / confirmed booking.

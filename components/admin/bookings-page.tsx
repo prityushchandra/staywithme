@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { BookingActions } from "@/components/admin/booking-actions";
 import { OfflineBookingActions, OfflineBookingForm } from "@/components/admin/offline-booking-form";
 import { OfflineBookingEdit } from "@/components/admin/offline-booking-edit";
+import { GuestBookingEdit, type GuestBookingEditData } from "@/components/admin/guest-booking-edit";
+import type { BookingListingOption } from "@/components/admin/booking-stay-fields";
 import { SendReceiptButton } from "@/components/admin/send-receipt-button";
 import { OnlineBookingReview } from "@/components/admin/online-booking-review";
 import { BookingAttachments } from "@/components/admin/booking-attachments";
@@ -61,6 +63,16 @@ const MANUAL_BOOKING_INCLUDE = {
 
 type GuestBookingRecord = Prisma.BookingGetPayload<{ include: typeof GUEST_BOOKING_INCLUDE }>;
 type ManualBookingRecord = Prisma.OfflineBookingGetPayload<{ include: typeof MANUAL_BOOKING_INCLUDE }>;
+
+function guestEditData(booking: GuestBookingRecord): GuestBookingEditData {
+  return {
+    id: booking.id, listingId: booking.listingId, blockId: booking.blockId,
+    updatedAt: booking.updatedAt.toISOString(), guestName: booking.guest.name ?? "Guest",
+    checkIn: booking.checkIn.toISOString(), checkOut: booking.checkOut.toISOString(), guests: booking.guests,
+    contactPhone: booking.contactPhone ?? booking.guest.phone, reasonForVisit: booking.reasonForVisit,
+    adminNote: booking.adminNote, totalAmount: booking.totalAmount, amountPaid: booking.amountPaid,
+  };
+}
 
 const STATUSES = ["ALL", "PENDING", "AWAITING_APPROVAL", "CONFIRMED", "CANCELLED"] as const;
 const VARIANT: Record<string, "warning" | "success" | "destructive" | "secondary"> = {
@@ -160,10 +172,11 @@ function GuestDetails({
 }
 
 function ManualBookingCard({
-  booking: b, upiId,
+  booking: b, upiId, listings,
 }: {
   booking: ManualBookingRecord;
   upiId: string;
+  listings: BookingListingOption[];
 }) {
   const flat = `${b.listing.flatNumber || b.listing.title}${b.listing.block ? `, ${b.listing.block}` : ""}`;
   const n = nights(b.checkIn, b.checkOut);
@@ -241,14 +254,13 @@ function ManualBookingCard({
           <a href={`/api/receipts/booking/${b.id}`} target="_blank" rel="noreferrer" className="rounded-lg border px-3 py-1.5 text-sm font-medium transition hover:border-foreground">
             Open
           </a>
-          {b.status !== "CANCELLED" && (
-            <OfflineBookingEdit booking={{
-              id: b.id, listingId: b.listingId, guestName: b.guestName, guestPhone: b.guestPhone,
-              guests: b.guests, checkIn: b.checkIn.toISOString(), checkOut: b.checkOut.toISOString(),
-              totalPrice: b.totalPrice, amountPaid: b.amountPaid, source: b.source, note: b.note,
-              guestDetails: b.guestDetails,
-            }} />
-          )}
+          <OfflineBookingEdit listings={listings} booking={{
+            id: b.id, listingId: b.listingId, guestName: b.guestName, guestPhone: b.guestPhone,
+            blockId: b.blockId, updatedAt: b.updatedAt.toISOString(),
+            guests: b.guests, checkIn: b.checkIn.toISOString(), checkOut: b.checkOut.toISOString(),
+            totalPrice: b.totalPrice, amountPaid: b.amountPaid, source: b.source, note: b.note,
+            guestDetails: b.guestDetails,
+          }} />
           <OfflineBookingActions bookingId={b.id} status={b.status} />
         </div>
       </div>
@@ -256,7 +268,7 @@ function ManualBookingCard({
   );
 }
 
-function GuestBookingCard({ booking: b }: { booking: GuestBookingRecord }) {
+function GuestBookingCard({ booking: b, listings }: { booking: GuestBookingRecord; listings: BookingListingOption[] }) {
   const phone = b.contactPhone ?? b.guest.phone;
   const receiptUrl = bookingReceiptUrl(b);
   const n = nights(b.checkIn, b.checkOut);
@@ -273,6 +285,8 @@ function GuestBookingCard({ booking: b }: { booking: GuestBookingRecord }) {
           <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm [&>dd]:min-w-0">
             <dt className="text-muted-foreground">Guest</dt>
             <dd className="font-medium">{b.guest.name ?? "—"}</dd>
+            <dt className="text-muted-foreground">Flat</dt>
+            <dd>{b.listing.flatNumber || b.listing.title}{b.listing.block ? `, ${b.listing.block}` : ""}</dd>
             <dt className="text-muted-foreground">Check-in</dt>
             <dd>{fmt(b.checkIn)}{b.listing.checkInTime?.trim() ? `, ${b.listing.checkInTime.trim()}` : ""}</dd>
             <dt className="text-muted-foreground">Check-out</dt>
@@ -314,6 +328,7 @@ function GuestBookingCard({ booking: b }: { booking: GuestBookingRecord }) {
             </>
           )}
           <BookingActions bookingId={b.id} status={b.status} source={b.source} />
+          <GuestBookingEdit booking={guestEditData(b)} listings={listings} />
         </div>
       </div>
     </article>
@@ -451,11 +466,7 @@ export async function AdminBookingsPage({
     // money is sitting here and it must never be filtered out of sight.
     guestOnly ? prisma.booking.findMany({
       where: { status: "AWAITING_APPROVAL", source: "ONLINE" },
-      include: {
-        listing: { select: { title: true, flatNumber: true, checkInTime: true, checkOutTime: true } },
-        guest: { select: { name: true, phone: true } },
-        idDocs: { select: GUEST_DOCUMENT_SELECT, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
-      },
+      include: GUEST_BOOKING_INCLUDE,
       orderBy: { paidAt: "asc" },
       take: 50,
     }) : [],
@@ -541,7 +552,9 @@ export async function AdminBookingsPage({
                     guest.documents.map((doc) => ({ ...doc, name: guest.name }))
                   ),
                 }}
-              />
+              >
+                <GuestBookingEdit booking={guestEditData(b)} listings={listingOptions} />
+              </OnlineBookingReview>
             ))}
           </div>
         </section>
@@ -637,9 +650,9 @@ export async function AdminBookingsPage({
           ) : (
             <div className="space-y-3">
               {history.map((entry) => entry.kind === "manual" ? (
-                <ManualBookingCard key={`manual-${entry.booking.id}`} booking={entry.booking} upiId={settings.upiId} />
+                <ManualBookingCard key={`manual-${entry.booking.id}`} booking={entry.booking} upiId={settings.upiId} listings={listingOptions} />
               ) : (
-                <GuestBookingCard key={`guest-${entry.booking.id}`} booking={entry.booking} />
+                <GuestBookingCard key={`guest-${entry.booking.id}`} booking={entry.booking} listings={listingOptions} />
               ))}
             </div>
           )}
@@ -688,7 +701,7 @@ export async function AdminBookingsPage({
         </div>
       ) : (
         <div className="space-y-3">
-          {bookings.map((booking) => <GuestBookingCard key={booking.id} booking={booking} />)}
+          {bookings.map((booking) => <GuestBookingCard key={booking.id} booking={booking} listings={listingOptions} />)}
         </div>
       )}
       {bookings.length === 200 && <p className="text-sm text-muted-foreground">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { DateRangePicker } from "@/components/date-range-picker";
+import { BookingStayFields, type BookingListingOption } from "./booking-stay-fields";
 import {
   applyUploadedGuests, GuestUploadErrors, OfflineGuestFields, offlineGuestDrafts,
   offlineGuestPayload, uploadOfflineGuestFiles,
@@ -18,6 +18,8 @@ import {
 export type OfflineBookingEditData = {
   id: string;
   listingId: string;
+  blockId: string | null;
+  updatedAt: string;
   guestName: string;
   guestPhone: string | null;
   guests: number;
@@ -49,6 +51,7 @@ function kindLabel(kind: string) {
 
 function initialForm(booking: OfflineBookingEditData) {
   return {
+    listingId: booking.listingId,
     guestName: booking.guestName,
     guestPhone: booking.guestPhone ?? "",
     guests: booking.guests,
@@ -61,34 +64,17 @@ function initialForm(booking: OfflineBookingEditData) {
   };
 }
 
-export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditData }) {
+export function OfflineBookingEdit({ booking, listings }: { booking: OfflineBookingEditData; listings: BookingListingOption[] }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [conflicts, setConflicts] = useState<ConflictRange[] | null>(null);
-  const [blockedRanges, setBlockedRanges] = useState<{ startDate: string; endDate: string }[]>([]);
   const [form, setForm] = useState(() => initialForm(booking));
+  const [revision, setRevision] = useState(booking.updatedAt);
   const [guestDrafts, setGuestDrafts] = useState<OfflineGuestDraft[]>(() => offlineGuestDrafts(booking.guestDetails));
   const [uploadFailures, setUploadFailures] = useState<GuestUploadFailure[]>([]);
   const [uploadProgress, setUploadProgress] = useState("");
-
-  // Fetch the flat's blocks (minus THIS booking's own range) so the picker shows
-  // real conflicts but still lets you keep or move the dates.
-  useEffect(() => {
-    if (!open) return;
-    const selfStart = isoToYmd(booking.checkIn);
-    const selfEnd = isoToYmd(booking.checkOut);
-    fetch(`/api/listings/${booking.listingId}/availability`)
-      .then((r) => (r.ok ? r.json() : { blocks: [] }))
-      .then((d) => {
-        const blocks: { startDate: string; endDate: string }[] = Array.isArray(d.blocks) ? d.blocks : [];
-        setBlockedRanges(
-          blocks.filter((b) => !(isoToYmd(b.startDate) === selfStart && isoToYmd(b.endDate) === selfEnd))
-        );
-      })
-      .catch(() => setBlockedRanges([]));
-  }, [open, booking.listingId, booking.checkIn, booking.checkOut]);
 
   function set(name: string, value: string | number) {
     setForm((c) => ({ ...c, [name]: value }));
@@ -102,8 +88,12 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
     setGuestDrafts((current) => applyUploadedGuests(current, result.saved));
     setUploadFailures(result.failed);
     setConflicts(null);
-    if (result.failed.length === 0) setOpen(false);
-    router.refresh();
+    if (result.failed.length === 0) {
+      setOpen(false);
+      window.location.reload();
+    } else {
+      router.refresh();
+    }
   }
 
   async function retryUploads() {
@@ -137,6 +127,8 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          listingId: form.listingId,
+          updatedAt: revision,
           guestName: form.guestName,
           guestPhone: form.guestPhone.trim() || null,
           guests: Number(form.guests) || 1,
@@ -173,6 +165,7 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
     return (
       <Button type="button" variant="outline" size="sm" onClick={() => {
         setForm(initialForm(booking));
+        setRevision(booking.updatedAt);
         setGuestDrafts(offlineGuestDrafts(booking.guestDetails));
         setUploadFailures([]);
         setError("");
@@ -184,8 +177,12 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
   }
 
   return (
-    <div className="mt-3 w-full space-y-3 rounded-xl border bg-muted/20 p-4">
-      <fieldset disabled={busy || uploadFailures.length > 0} className="grid gap-3 md:grid-cols-2">
+    <div role="region" aria-label="Edit manual booking" className="mt-3 w-full min-w-0 space-y-3 rounded-xl border bg-muted/20 p-4">
+      <fieldset disabled={busy || uploadFailures.length > 0} className="grid min-w-0 gap-3 md:grid-cols-2">
+        <BookingStayFields listings={listings} listingId={form.listingId} blockId={booking.blockId}
+          checkIn={form.checkIn} checkOut={form.checkOut}
+          onListingChange={(listingId) => set("listingId", listingId)}
+          onDatesChange={(checkIn, checkOut) => { setForm((current) => ({ ...current, checkIn, checkOut })); setConflicts(null); }} />
         <div className="space-y-1">
           <Label>Primary guest name</Label>
           <Input maxLength={120} value={form.guestName} onChange={(e) => set("guestName", e.target.value)} />
@@ -207,18 +204,6 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
               <SelectItem value="AIRBNB">Airbnb</SelectItem>
             </SelectContent>
           </Select>
-        </div>
-        <div className="space-y-1 md:col-span-2">
-          <Label>Dates</Label>
-          <DateRangePicker
-            variant="card"
-            checkIn={form.checkIn}
-            checkOut={form.checkOut}
-            blockedRanges={blockedRanges}
-            allowBlocked
-            allowPast
-            onChange={(checkIn, checkOut) => { setForm((c) => ({ ...c, checkIn, checkOut })); setConflicts(null); }}
-          />
         </div>
         <div className="space-y-1">
           <Label>Total price (₹)</Label>
@@ -248,7 +233,7 @@ export function OfflineBookingEdit({ booking }: { booking: OfflineBookingEditDat
         failed={uploadFailures}
         busy={busy}
         onRetry={() => void retryUploads()}
-        onContinue={() => { setOpen(false); setUploadFailures([]); router.refresh(); }}
+        onContinue={() => { setOpen(false); setUploadFailures([]); window.location.reload(); }}
       />
 
       {conflicts && (

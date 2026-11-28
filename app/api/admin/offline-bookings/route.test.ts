@@ -9,14 +9,14 @@ import { GET as readGuestId } from "../bookings/docs/[docId]/route";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(), addBlock: vi.fn(),
   db: {
-    $transaction: vi.fn(),
+    $transaction: vi.fn(), $queryRaw: vi.fn(),
     listing: { findUnique: vi.fn() },
     offlineBooking: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     offlineBookingGuest: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
     offlineBookingGuestDocument: { upsert: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
     bookingGuest: { findUnique: vi.fn() },
     bookingGuestDocument: { findUnique: vi.fn() },
-    availabilityBlock: { findMany: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), delete: vi.fn() },
+    availabilityBlock: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), create: vi.fn(), deleteMany: vi.fn(), delete: vi.fn() },
     receipt: { create: vi.fn(), update: vi.fn() },
   },
 }));
@@ -45,6 +45,7 @@ const booking = {
   checkIn: new Date("2025-10-01T00:00:00Z"), checkOut: new Date("2025-10-03T00:00:00Z"),
   totalPrice: 100000, amountPaid: 100000, due: 0, source: "OFFLINE", status: "CONFIRMED",
   blockId: "synthetic-block", publicToken: "synthetic-token", createdAt: new Date("2025-09-01T00:00:00Z"),
+  updatedAt: new Date("2025-09-01T00:00:00Z"),
   listing: { id: "synthetic-flat", title: "Example flat", flatNumber: "908", block: "B", checkInTime: null, checkOutTime: null },
   receipts: [{ id: "synthetic-receipt" }],
 };
@@ -92,6 +93,59 @@ beforeEach(() => {
   db.bookingGuest.findUnique.mockResolvedValue(null);
   db.bookingGuestDocument.findUnique.mockResolvedValue(null);
   db.availabilityBlock.findMany.mockResolvedValue([]);
+  db.availabilityBlock.findFirst.mockResolvedValue({ id: booking.blockId });
+  db.availabilityBlock.update.mockResolvedValue({ id: booking.blockId });
+  db.availabilityBlock.create.mockResolvedValue({ id: "new-block" });
+});
+
+describe("manual booking flat changes", () => {
+  const destination = { ...booking.listing, id: "new-flat", title: "Another flat", flatNumber: "909", checkInTime: "2:00 PM" };
+
+  it("moves the linked calendar block and receipt while retaining the agreed amounts", async () => {
+    mocks.db.listing.findUnique.mockResolvedValue(destination);
+    const response = await PATCH(jsonRequest({ listingId: destination.id, updatedAt: booking.updatedAt.toISOString() }), params());
+    expect(response.status).toBe(200);
+    expect(mocks.db.availabilityBlock.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: booking.blockId }, data: expect.objectContaining({ listingId: destination.id }),
+    }));
+    expect(mocks.db.receipt.update.mock.calls[0][0].data.data).toMatchObject({
+      flat: "909, B", listingTitle: destination.title, checkInTime: "2:00 PM",
+      totalPrice: booking.totalPrice, amountPaid: booking.amountPaid,
+    });
+  });
+
+  it("reports conflicts at the new flat even when dates have not changed", async () => {
+    mocks.db.availabilityBlock.findMany.mockResolvedValue([{
+      startDate: booking.checkIn, endDate: booking.checkOut, kind: "BOOKING", guestName: "Another guest",
+    }]);
+    const response = await PATCH(jsonRequest({ listingId: destination.id }), params());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ conflict: true });
+    expect(mocks.db.availabilityBlock.update).not.toHaveBeenCalled();
+    expect(mocks.db.receipt.update).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.findMany.mock.calls[0][0].where.listingId).toBe(destination.id);
+  });
+
+  it("retains the explicit manual override without deleting the other booking's hold", async () => {
+    mocks.db.availabilityBlock.findMany.mockResolvedValue([{ startDate: booking.checkIn, endDate: booking.checkOut }]);
+    expect((await PATCH(jsonRequest({ listingId: destination.id, override: true }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.deleteMany).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.update.mock.calls[0][0].where).toEqual({ id: booking.blockId });
+  });
+
+  it("allows correcting a cancelled stay without blocking its new flat", async () => {
+    mocks.db.offlineBooking.findUnique.mockResolvedValue({ ...booking, status: "CANCELLED", blockId: null });
+    mocks.db.offlineBooking.update.mockResolvedValue({ ...booking, status: "CANCELLED", blockId: null, listingId: destination.id });
+    expect((await PATCH(jsonRequest({ listingId: destination.id }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.create).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects stale forms and impossible dates before changing the booking", async () => {
+    expect((await PATCH(jsonRequest({ updatedAt: "2024-01-01T00:00:00Z" }), params())).status).toBe(409);
+    expect((await PATCH(jsonRequest({ checkIn: "2026-02-31" }), params())).status).toBe(400);
+    expect(mocks.db.offlineBooking.update).not.toHaveBeenCalled();
+  });
 });
 
 describe("manual guest documents are admin-only", () => {

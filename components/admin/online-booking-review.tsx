@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, MessageCircle, Phone, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +44,7 @@ function digits(phone: string | null) {
   return d.length >= 11 ? d : null;
 }
 
-export function OnlineBookingReview({ booking: b }: { booking: OnlineBookingCard }) {
+export function OnlineBookingReview({ booking: b, children }: { booking: OnlineBookingCard; children?: ReactNode }) {
   const router = useRouter();
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [confirmReject, setConfirmReject] = useState(false);
@@ -210,6 +210,7 @@ export function OnlineBookingReview({ booking: b }: { booking: OnlineBookingCard
           )}
           {error && <p className="text-xs text-destructive">{error}</p>}
         </div>
+        {children && <div className="mt-4 border-t pt-3">{children}</div>}
       </div>
     </div>
   );
