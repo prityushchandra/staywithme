@@ -6,7 +6,9 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { toUtcDate } from "@/lib/dates";
 import { clearMemo } from "@/lib/memo";
-import { BookingEditError, bookingEditDateSchema, updateBookingBlock } from "@/lib/admin-booking-edit";
+import { BookingEditError, bookingEditDateSchema } from "@/lib/admin-booking-edit";
+import { bookingStaysSchema, getBookingStays, serializeStays } from "@/lib/booking-stays";
+import { manualBookingBlockIds, updateManualBookingStays } from "@/lib/offline-booking-stays";
 import {
   offlineGuestDetailsSchema,
   OfflineGuestDetailsError,
@@ -26,6 +28,7 @@ const patchSchema = z.object({
   guests: z.coerce.number().int().min(1).max(50).optional(),
   checkIn: bookingEditDateSchema.optional(),
   checkOut: bookingEditDateSchema.optional(),
+  dateRanges: bookingStaysSchema.optional(),
   totalPrice: z.coerce.number().min(0).max(21_474_836.47).optional(),
   amountPaid: z.coerce.number().min(0).max(21_474_836.47).optional(),
   source: z.enum(["OFFLINE", "AIRBNB"]).optional(),
@@ -65,18 +68,26 @@ export async function PATCH(
       await tx.$queryRaw`SELECT "id" FROM "OfflineBooking" WHERE "id" = ${id} FOR UPDATE`;
       const booking = await tx.offlineBooking.findUnique({
         where: { id },
-        include: { receipts: { select: { id: true }, orderBy: { createdAt: "desc" }, take: 1 } },
+        include: { receipts: { select: { id: true }, orderBy: { createdAt: "desc" }, take: 1 }, stays: { orderBy: { checkIn: "asc" } } },
       });
       if (!booking) throw new BookingEditError("Booking not found.", 404);
       if (input.updatedAt && input.updatedAt !== booking.updatedAt.toISOString()) {
         throw new BookingEditError("This booking changed in another window. Refresh and reopen Edit.", 409);
       }
       const listingId = input.listingId ?? booking.listingId;
-      const checkIn = input.checkIn ? toUtcDate(input.checkIn) : booking.checkIn;
-      const checkOut = input.checkOut ? toUtcDate(input.checkOut) : booking.checkOut;
+      if (booking.stays?.length && !input.dateRanges && (
+        input.checkIn && toUtcDate(input.checkIn).getTime() !== booking.checkIn.getTime() ||
+        input.checkOut && toUtcDate(input.checkOut).getTime() !== booking.checkOut.getTime()
+      )) throw new BookingEditError("Edit the individual date ranges for this booking.");
+      const stays = input.dateRanges
+        ? input.dateRanges.map((stay) => ({ checkIn: toUtcDate(stay.checkIn), checkOut: toUtcDate(stay.checkOut) }))
+        : getBookingStays({ ...booking,
+          checkIn: input.checkIn ? toUtcDate(input.checkIn) : booking.checkIn,
+          checkOut: input.checkOut ? toUtcDate(input.checkOut) : booking.checkOut,
+        });
+      const checkIn = stays[0].checkIn;
+      const checkOut = stays[stays.length - 1].checkOut;
       if (checkOut <= checkIn) throw new BookingEditError("Check-out must be after check-in.");
-      const stayChanged = listingId !== booking.listingId || checkIn.getTime() !== booking.checkIn.getTime() ||
-        checkOut.getTime() !== booking.checkOut.getTime();
       const totalPrice = input.totalPrice !== undefined ? toPaise(input.totalPrice) : booking.totalPrice;
       const amountPaid = input.amountPaid !== undefined ? toPaise(input.amountPaid) : booking.amountPaid;
       const data: Prisma.OfflineBookingUncheckedUpdateInput = {
@@ -98,10 +109,15 @@ export async function PATCH(
           tx, id, guestsFinal, guestNameFinal, input.guestDetails, input.removeDocumentIds ?? []
         );
       }
-      const { listing, blockId } = await updateBookingBlock(tx, {
-        listingId, previousListingId: booking.listingId, blockId: booking.blockId,
-        checkIn, checkOut, stayChanged, active: updated.status === "CONFIRMED",
+      const { listing, stays: heldStays } = await updateManualBookingStays(tx, {
+        listingId, previous: booking, stays, active: updated.status === "CONFIRMED",
         guestName: guestNameFinal, guests: guestsFinal, note: updated.note, override: input.override,
+        createdById: booking.createdById,
+      });
+      const blockId = heldStays[0].blockId;
+      if (booking.stays?.length) await tx.offlineBookingStay.deleteMany({ where: { bookingId: id } });
+      if (heldStays.length > 1) await tx.offlineBookingStay.createMany({
+        data: heldStays.map((stay) => ({ bookingId: id, ...stay })),
       });
 
       const receiptId = booking.receipts[0]?.id;
@@ -116,6 +132,7 @@ export async function PATCH(
               flat: flatLabel(listing),
               checkIn: checkIn.toISOString(),
               checkOut: checkOut.toISOString(),
+              dateRanges: serializeStays(stays),
               checkInTime: listing.checkInTime,
               checkOutTime: listing.checkOutTime,
               guests: guestsFinal,
@@ -159,15 +176,27 @@ export async function DELETE(
   }
 
   const { id } = await params;
-  const booking = await prisma.offlineBooking.findUnique({ where: { id } });
-  if (!booking) return NextResponse.json({ error: "Booking not found" }, { status: 404 });
-
-  await prisma.$transaction([
-    prisma.receipt.deleteMany({ where: { offlineBookingId: id } }),
-    prisma.offlineBooking.delete({ where: { id } }),
-    ...(booking.blockId ? [prisma.availabilityBlock.deleteMany({ where: { id: booking.blockId } })] : []),
-  ]);
-
-  revalidateTag("listings");
-  return NextResponse.json({ ok: true });
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "OfflineBooking" WHERE "id" = ${id} FOR UPDATE`;
+      const booking = await tx.offlineBooking.findUnique({ where: { id }, include: { stays: true } });
+      if (!booking) throw new BookingEditError("Booking not found", 404);
+      const ids = manualBookingBlockIds(booking);
+      await tx.receipt.deleteMany({ where: { offlineBookingId: id } });
+      await tx.offlineBooking.delete({ where: { id } });
+      if (ids.length) await tx.availabilityBlock.deleteMany({
+        where: { id: { in: ids }, listingId: booking.listingId, kind: "BOOKING" },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15_000 });
+    revalidateTag("listings");
+    clearMemo();
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    if (error instanceof BookingEditError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+      return NextResponse.json({ error: "This booking changed. Refresh and try again." }, { status: 409 });
+    }
+    console.error("[offline-bookings] could not delete booking", error);
+    return NextResponse.json({ error: "Could not delete booking." }, { status: 500 });
+  }
 }

@@ -3,11 +3,9 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { toUtcDate } from "./dates";
 import { GUEST_DOCUMENT_SELECT, guestDocumentGroups } from "./booking-documents";
+import { bookingDateSchema } from "./booking-stays";
 
-export const bookingEditDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}, "Choose a valid calendar date.");
+export const bookingEditDateSchema = bookingDateSchema;
 
 export const guestBookingEditSchema = z.object({
   action: z.literal("edit"),
@@ -30,6 +28,18 @@ export class BookingEditError extends Error {
   }
 }
 
+export async function lockBookingListings(tx: Prisma.TransactionClient, listingId: string, previousListingId: string) {
+  // Match payment confirmation's listing lock and order both flats to avoid deadlocks.
+  const listingIds = [...new Set([previousListingId, listingId])].sort();
+  await tx.$queryRaw`SELECT "id" FROM "Listing" WHERE "id" IN (${Prisma.join(listingIds)}) ORDER BY "id" FOR UPDATE`;
+  const listing = await tx.listing.findUnique({
+    where: { id: listingId },
+    select: { id: true, title: true, flatNumber: true, block: true, checkInTime: true, checkOutTime: true },
+  });
+  if (!listing) throw new BookingEditError("The selected flat no longer exists.", 404);
+  return listing;
+}
+
 export async function updateBookingBlock(tx: Prisma.TransactionClient, input: {
   listingId: string;
   previousListingId: string;
@@ -42,16 +52,9 @@ export async function updateBookingBlock(tx: Prisma.TransactionClient, input: {
   guests: number;
   note?: string | null;
   override?: boolean;
+  createdById?: string | null;
 }) {
-  // Match payment confirmation's listing lock; order both flats to avoid
-  // deadlocking two admins moving different bookings in opposite directions.
-  const listingIds = [...new Set([input.previousListingId, input.listingId])].sort();
-  await tx.$queryRaw`SELECT "id" FROM "Listing" WHERE "id" IN (${Prisma.join(listingIds)}) ORDER BY "id" FOR UPDATE`;
-  const listing = await tx.listing.findUnique({
-    where: { id: input.listingId },
-    select: { id: true, title: true, flatNumber: true, block: true, checkInTime: true, checkOutTime: true },
-  });
-  if (!listing) throw new BookingEditError("The selected flat no longer exists.", 404);
+  const listing = await lockBookingListings(tx, input.listingId, input.previousListingId);
   const block = input.blockId ? await tx.availabilityBlock.findFirst({
     where: { id: input.blockId, listingId: input.previousListingId, kind: "BOOKING" },
     select: { id: true },
@@ -81,7 +84,7 @@ export async function updateBookingBlock(tx: Prisma.TransactionClient, input: {
   };
   const saved = block
     ? await tx.availabilityBlock.update({ where: { id: block.id }, data, select: { id: true } })
-    : await tx.availabilityBlock.create({ data: { ...data, kind: "BOOKING" }, select: { id: true } });
+    : await tx.availabilityBlock.create({ data: { ...data, kind: "BOOKING", createdById: input.createdById }, select: { id: true } });
   return { listing, blockId: saved.id };
 }
 

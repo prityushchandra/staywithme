@@ -123,6 +123,7 @@ export interface OfflineBookingRow {
   guestPhone?: string | null;
   checkIn: Date | string;
   checkOut: Date | string;
+  dateRanges?: readonly { checkIn: Date | string; checkOut: Date | string }[];
   guests: number;
   totalPrice: number; // paise
   amountPaid: number; // paise
@@ -141,8 +142,8 @@ export async function syncOfflineBooking(b: OfflineBookingRow): Promise<void> {
     b.flat ?? "",
     b.guestName,
     b.guestPhone ?? "",
-    iso(b.checkIn),
-    iso(b.checkOut),
+    b.dateRanges?.length ? b.dateRanges.map((stay) => iso(stay.checkIn)).join("\n") : iso(b.checkIn),
+    b.dateRanges?.length ? b.dateRanges.map((stay) => iso(stay.checkOut)).join("\n") : iso(b.checkOut),
     b.guests,
     rupees(b.totalPrice),
     rupees(b.amountPaid),

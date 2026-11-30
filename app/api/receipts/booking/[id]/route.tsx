@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { getPlatformSettings } from "@/lib/settings";
 import { bookingReceiptFileName } from "@/lib/receipts";
 import { BookingReceiptPdf } from "@/lib/pdf/booking-receipt";
+import { getBookingStays, totalStayNights } from "@/lib/booking-stays";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -113,6 +114,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         },
       },
       receipts: { select: { number: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
+      stays: { select: { checkIn: true, checkOut: true }, orderBy: { checkIn: "asc" } },
     },
   });
   if (!booking) return onlineReceipt(id, token, download);
@@ -138,9 +140,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       city: booking.listing.city,
       checkIn: booking.checkIn,
       checkOut: booking.checkOut,
+      dateRanges: getBookingStays(booking),
       checkInTime: booking.listing.checkInTime,
       checkOutTime: booking.listing.checkOutTime,
-      nights: nights(booking.checkIn, booking.checkOut),
+      nights: totalStayNights(getBookingStays(booking)),
       guests: booking.guests,
       totalPrice: booking.totalPrice,
       amountPaid: booking.amountPaid,

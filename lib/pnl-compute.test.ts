@@ -12,6 +12,7 @@ import {
   stayNights,
   eachNight,
   splitStayByMonth,
+  splitStaysByMonth,
   icalNightsByMonth,
   countAvailableDays,
   todayInIndia,
@@ -27,6 +28,20 @@ const monthStart = (ym: string) => {
   const [y, m] = ym.split("-").map(Number);
   return Date.UTC(y, m - 1, 1);
 };
+
+describe("multi-range revenue allocation", () => {
+  it("allocates one total across actual nights, skips gaps and preserves every paise", () => {
+    const parts = splitStaysByMonth([
+      { checkIn: utc("2027-03-10"), checkOut: utc("2027-03-12") },
+      { checkIn: utc("2026-12-30"), checkOut: utc("2027-01-02") },
+    ], 101);
+    expect([...parts]).toEqual([
+      ["2026-12", { nights: 2, amount: 40 }],
+      ["2027-01", { nights: 1, amount: 21 }],
+      ["2027-03", { nights: 2, amount: 40 }],
+    ]);
+  });
+});
 
 function row(
   partial: Partial<PnlListingMonth> & { listingId: string; month: string; rent?: number }

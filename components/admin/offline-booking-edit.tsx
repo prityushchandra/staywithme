@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BookingStayFields, type BookingListingOption } from "./booking-stay-fields";
+import { bookingStaysSchema, type BookingStayInput } from "@/lib/booking-stays";
 import {
   applyUploadedGuests, GuestUploadErrors, OfflineGuestFields, offlineGuestDrafts,
   offlineGuestPayload, uploadOfflineGuestFiles,
@@ -25,6 +26,7 @@ export type OfflineBookingEditData = {
   guests: number;
   checkIn: string; // ISO
   checkOut: string; // ISO
+  stays?: readonly (BookingStayInput & { blockId: string | null })[];
   totalPrice: number; // paise
   amountPaid: number; // paise
   source: string;
@@ -55,8 +57,10 @@ function initialForm(booking: OfflineBookingEditData) {
     guestName: booking.guestName,
     guestPhone: booking.guestPhone ?? "",
     guests: booking.guests,
-    checkIn: isoToYmd(booking.checkIn),
-    checkOut: isoToYmd(booking.checkOut),
+    dateRanges: (booking.stays?.length ? booking.stays : [booking]).map((stay) => ({
+      checkIn: isoToYmd(stay.checkIn), checkOut: isoToYmd(stay.checkOut),
+    })),
+    multipleRanges: (booking.stays?.length ?? 0) > 1,
     totalPrice: paiseToRupees(booking.totalPrice),
     amountPaid: paiseToRupees(booking.amountPaid),
     source: booking.source,
@@ -110,10 +114,12 @@ export function OfflineBookingEdit({ booking, listings }: { booking: OfflineBook
   async function submit(override: boolean) {
     if (busy || uploadFailures.length > 0) return;
     setError("");
-    if (!form.checkIn || !form.checkOut) {
-      setError("Select check-in and check-out dates.");
+    const parsedStays = bookingStaysSchema.safeParse(form.dateRanges);
+    if (!parsedStays.success) {
+      setError(parsedStays.error.issues[0].message);
       return;
     }
+    const dateRanges = parsedStays.data;
     let guests: ReturnType<typeof offlineGuestPayload>;
     try {
       guests = offlineGuestPayload(guestDrafts, Number(form.guests), form.guestName);
@@ -132,8 +138,9 @@ export function OfflineBookingEdit({ booking, listings }: { booking: OfflineBook
           guestName: form.guestName,
           guestPhone: form.guestPhone.trim() || null,
           guests: Number(form.guests) || 1,
-          checkIn: form.checkIn,
-          checkOut: form.checkOut,
+          checkIn: dateRanges[0].checkIn,
+          checkOut: dateRanges[dateRanges.length - 1].checkOut,
+          dateRanges,
           totalPrice: Number(form.totalPrice || 0),
           amountPaid: Number(form.amountPaid || 0),
           source: form.source,
@@ -180,9 +187,15 @@ export function OfflineBookingEdit({ booking, listings }: { booking: OfflineBook
     <div role="region" aria-label="Edit manual booking" className="mt-3 w-full min-w-0 space-y-3 rounded-xl border bg-muted/20 p-4">
       <fieldset disabled={busy || uploadFailures.length > 0} className="grid min-w-0 gap-3 md:grid-cols-2">
         <BookingStayFields listings={listings} listingId={form.listingId} blockId={booking.blockId}
-          checkIn={form.checkIn} checkOut={form.checkOut}
+          blockIds={[booking.blockId, ...(booking.stays ?? []).map((stay) => stay.blockId)].filter((id): id is string => !!id)}
+          checkIn={form.dateRanges[0].checkIn} checkOut={form.dateRanges[0].checkOut}
+          rangeSelection={{
+            ranges: form.dateRanges, multiple: form.multipleRanges,
+            onMultipleChange: (multipleRanges) => { setForm((current) => ({ ...current, multipleRanges })); setConflicts(null); },
+            onChange: (dateRanges) => { setForm((current) => ({ ...current, dateRanges })); setConflicts(null); },
+          }}
           onListingChange={(listingId) => set("listingId", listingId)}
-          onDatesChange={(checkIn, checkOut) => { setForm((current) => ({ ...current, checkIn, checkOut })); setConflicts(null); }} />
+          onDatesChange={(checkIn, checkOut) => { setForm((current) => ({ ...current, dateRanges: [{ checkIn, checkOut }] })); setConflicts(null); }} />
         <div className="space-y-1">
           <Label>Primary guest name</Label>
           <Input maxLength={120} value={form.guestName} onChange={(e) => set("guestName", e.target.value)} />
@@ -206,7 +219,7 @@ export function OfflineBookingEdit({ booking, listings }: { booking: OfflineBook
           </Select>
         </div>
         <div className="space-y-1">
-          <Label>Total price (₹)</Label>
+          <Label>{form.multipleRanges ? "Total price for all ranges (₹)" : "Total price (₹)"}</Label>
           <Input type="number" min={0} step="0.01" value={form.totalPrice} onChange={(e) => set("totalPrice", e.target.value)} />
         </div>
         <div className="space-y-1">

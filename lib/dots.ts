@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { ICAL_RESERVED_NOTE } from "@/lib/ical";
 import { eachNight, floorDayUtc, todayInIndia } from "@/lib/pnl-compute";
+import { getBookingStays } from "@/lib/booking-stays";
 
 // "Dots" are days a flat lost: it was live, it was on the market, nobody booked
 // it, and the day ended. They are marked BY HAND rather than derived, because
@@ -141,7 +142,7 @@ export async function getDotMonthData(month: string): Promise<DotMonthData> {
     }),
     prisma.offlineBooking.findMany({
       where: { status: "CONFIRMED", checkIn: { lt: end }, checkOut: overlaps },
-      select: { listingId: true, checkIn: true, checkOut: true },
+      select: { listingId: true, checkIn: true, checkOut: true, stays: { select: { checkIn: true, checkOut: true } } },
     }),
     prisma.listingDotMonth.findMany({ where: { month }, select: { listingId: true, days: true } }),
   ]);
@@ -155,7 +156,7 @@ export async function getDotMonthData(month: string): Promise<DotMonthData> {
     for (const t of eachNight(checkIn, checkOut)) set.add(t);
   };
   for (const b of bookings) add(b.listingId, b.checkIn, b.checkOut);
-  for (const b of offline) add(b.listingId, b.checkIn, b.checkOut);
+  for (const b of offline) for (const stay of getBookingStays(b)) add(b.listingId, stay.checkIn, stay.checkOut);
   for (const b of blocks) {
     if (b.kind === "ICAL" && b.note === ICAL_RESERVED_NOTE) add(b.listingId, b.startDate, b.endDate);
   }

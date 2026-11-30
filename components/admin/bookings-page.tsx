@@ -21,6 +21,7 @@ import { todayInIndia } from "@/lib/pnl-compute";
 import { guestWhatsAppHref as waLink } from "@/lib/guest-messages";
 import { OFFLINE_GUEST_SELECT } from "@/lib/offline-booking-guests";
 import { GUEST_DOCUMENT_SELECT, guestDocumentGroups, type GuestDocumentRecord } from "@/lib/booking-documents";
+import { getBookingStays, totalStayNights } from "@/lib/booking-stays";
 
 export type AdminBookingSearchParams = {
   status?: string;
@@ -59,6 +60,7 @@ const GUEST_BOOKING_INCLUDE = {
 const MANUAL_BOOKING_INCLUDE = {
   listing: { select: CONTACT_LISTING_SELECT },
   guestDetails: { select: OFFLINE_GUEST_SELECT, orderBy: { position: "asc" } },
+  stays: { select: { checkIn: true, checkOut: true, blockId: true }, orderBy: { checkIn: "asc" } },
 } satisfies Prisma.OfflineBookingInclude;
 
 type GuestBookingRecord = Prisma.BookingGetPayload<{ include: typeof GUEST_BOOKING_INCLUDE }>;
@@ -179,7 +181,8 @@ function ManualBookingCard({
   listings: BookingListingOption[];
 }) {
   const flat = `${b.listing.flatNumber || b.listing.title}${b.listing.block ? `, ${b.listing.block}` : ""}`;
-  const n = nights(b.checkIn, b.checkOut);
+  const stays = getBookingStays(b);
+  const n = totalStayNights(stays);
   const receiptUrl = bookingReceiptUrl(b);
   const ciTime = b.listing.checkInTime?.trim();
   const coTime = b.listing.checkOutTime?.trim();
@@ -187,9 +190,12 @@ function ManualBookingCard({
   const checkoutStr = `${fmt(b.checkOut)}${coTime ? `, ${coTime}` : ""}`;
   const receiptMessage = BOOKING_RECEIPT_MESSAGE;
   const receiptChat = waLink(b.guestPhone, receiptMessage);
+  const stayMessage = stays.length > 1 ? stays.map((stay, index) =>
+    `Stay ${index + 1}\ncheckin: ${fmt(stay.checkIn)}${ciTime ? `, ${ciTime}` : ""}\n\n` +
+    `checkout: ${fmt(stay.checkOut)}${coTime ? `, ${coTime}` : ""}`
+  ).join("\n\n") + "\n\n" : `checkin: ${checkinStr}\n\ncheckout: ${checkoutStr}\n\n`;
   const paymentMessage =
-    `checkin: ${checkinStr}\n\n` +
-    `checkout: ${checkoutStr}\n\n` +
+    stayMessage +
     `no. of days: ${n}\n\n` +
     `total amt: ${formatINR(b.totalPrice)}\n\n` +
     `Due amt : ${formatINR(b.due)}\n\n` +
@@ -210,10 +216,19 @@ function ManualBookingCard({
           <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm [&>dd]:min-w-0">
             <dt className="text-muted-foreground">Flat</dt>
             <dd className="font-medium">{flat}</dd>
-            <dt className="text-muted-foreground">Check-in</dt>
-            <dd>{checkinStr}</dd>
-            <dt className="text-muted-foreground">Check-out</dt>
-            <dd>{checkoutStr}</dd>
+            {stays.length > 1 ? <>
+              <dt className="text-muted-foreground">Date ranges</dt>
+              <dd><ol className="space-y-2">{stays.map((stay, index) => <li key={index}>
+                <p className="font-medium">Stay {index + 1}</p>
+                <p>Check-in: {fmt(stay.checkIn)}{ciTime ? `, ${ciTime}` : ""}</p>
+                <p>Check-out: {fmt(stay.checkOut)}{coTime ? `, ${coTime}` : ""}</p>
+              </li>)}</ol></dd>
+            </> : <>
+              <dt className="text-muted-foreground">Check-in</dt>
+              <dd>{checkinStr}</dd>
+              <dt className="text-muted-foreground">Check-out</dt>
+              <dd>{checkoutStr}</dd>
+            </>}
             <dt className="text-muted-foreground">Stay</dt>
             <dd>{n} night{n > 1 ? "s" : ""} · {b.guests} guest{b.guests > 1 ? "s" : ""}</dd>
             <dt className="text-muted-foreground">Amount</dt>
@@ -258,6 +273,7 @@ function ManualBookingCard({
             id: b.id, listingId: b.listingId, guestName: b.guestName, guestPhone: b.guestPhone,
             blockId: b.blockId, updatedAt: b.updatedAt.toISOString(),
             guests: b.guests, checkIn: b.checkIn.toISOString(), checkOut: b.checkOut.toISOString(),
+            stays: b.stays?.map((stay) => ({ checkIn: stay.checkIn.toISOString(), checkOut: stay.checkOut.toISOString(), blockId: stay.blockId })),
             totalPrice: b.totalPrice, amountPaid: b.amountPaid, source: b.source, note: b.note,
             guestDetails: b.guestDetails,
           }} />
@@ -415,7 +431,11 @@ export async function AdminBookingsPage({
     ] } : {}),
   };
   const manualWhere: Prisma.OfflineBookingWhereInput = {
-    ...flatWhere, ...stayWhere,
+    ...flatWhere,
+    ...(Object.keys(stayWhere).length ? { AND: [{ OR: [
+      { stays: { none: {} }, ...stayWhere },
+      { stays: { some: stayWhere } },
+    ] }] } : {}),
     ...(active !== "ALL" ? { status: active } : {}),
     ...(guestName ? { OR: [
       { guestName: nameMatch },
@@ -427,7 +447,10 @@ export async function AdminBookingsPage({
   // details only for the visible page, without truncating either booking source.
   const [guestIndex, manualIndex] = searching && !filterError ? await Promise.all([
     historySource !== "MANUAL" ? prisma.booking.findMany({ where: guestWhere, select: SEARCH_INDEX_SELECT }) : [],
-    historySource !== "GUEST" ? prisma.offlineBooking.findMany({ where: manualWhere, select: SEARCH_INDEX_SELECT }) : [],
+    historySource !== "GUEST" ? prisma.offlineBooking.findMany({ where: manualWhere, select: {
+      ...SEARCH_INDEX_SELECT,
+      stays: { where: stayWhere, select: { checkIn: true, checkOut: true }, orderBy: { checkIn: "asc" } },
+    } }) : [],
   ]) : [[], []];
   const compareStays = (a: BookingIndexEntry, b: BookingIndexEntry) => {
     const aUpcoming = a.booking.checkOut.getTime() > todayMs;
@@ -440,7 +463,11 @@ export async function AdminBookingsPage({
       a.kind.localeCompare(b.kind) || a.booking.id.localeCompare(b.booking.id);
   };
   const matches = [
-    ...manualIndex.map((booking) => ({ kind: "manual" as const, booking })),
+    ...manualIndex.map((booking) => {
+      const stays = getBookingStays(booking);
+      const relevant = stays.find((stay) => stay.checkOut.getTime() > todayMs) ?? stays[stays.length - 1];
+      return { kind: "manual" as const, booking: { id: booking.id, ...relevant } };
+    }),
     ...guestIndex.map((booking) => ({ kind: "guest" as const, booking })),
   ].sort(compareStays);
   const pageCount = Math.max(1, Math.ceil(matches.length / SEARCH_PAGE_SIZE));
@@ -472,10 +499,13 @@ export async function AdminBookingsPage({
     }) : [],
   ]);
 
+  const pageOrder = new Map(pageEntries.map((entry, index) => [`${entry.kind}:${entry.booking.id}`, index]));
   const history = [
     ...offlineBookings.map((booking) => ({ kind: "manual" as const, booking })),
     ...bookings.map((booking) => ({ kind: "guest" as const, booking })),
-  ].sort(compareStays);
+  ].sort(searching
+    ? (a, b) => pageOrder.get(`${a.kind}:${a.booking.id}`)! - pageOrder.get(`${b.kind}:${b.booking.id}`)!
+    : compareStays);
   const filterParams = {
     status: active === "ALL" ? undefined : active, from: fromStr, to: toStr, flat: flatId,
     guest: guestName, view: period === "all" ? undefined : period,

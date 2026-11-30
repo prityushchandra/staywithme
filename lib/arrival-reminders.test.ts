@@ -32,10 +32,27 @@ describe("11 AM India arrival reminders", () => {
     expect(await runArrivalReminders()).toMatchObject({ sent: 2, failed: 0 });
     const where = { status: "CONFIRMED", checkIn: { gte: new Date("2027-01-01T00:00:00Z"), lt: new Date("2027-01-02T00:00:00Z") } };
     expect(mocks.db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
-    expect(mocks.db.offlineBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(mocks.db.offlineBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      status: "CONFIRMED", OR: [
+        { stays: { some: { checkIn: where.checkIn } } },
+        { stays: { none: {} }, checkIn: where.checkIn },
+      ],
+    } }));
     expect(mocks.db.adminPushSubscription.findMany).toHaveBeenCalledWith({ where: { arrivalReminders: true, testConfirmedAt: { not: null }, user: { isAdmin: true, suspended: false } } });
     expect(mocks.send).toHaveBeenCalledWith({ id: "device" }, expect.objectContaining({ url: expect.stringContaining("source=GUEST"), body: expect.stringContaining("G1601") }), 46800);
     expect(mocks.send).toHaveBeenCalledWith({ id: "device" }, expect.objectContaining({ url: expect.stringContaining("source=MANUAL") }), 46800);
+  });
+  it("keys a returning guest's reminder to the selected arrival day, not the booking's first stay", async () => {
+    mocks.db.booking.findMany.mockResolvedValue([]);
+    mocks.db.offlineBooking.findMany.mockResolvedValue([{ ...booking, id: "returning-guest", checkIn: new Date("2026-12-01T00:00:00Z") }]);
+    expect(await runArrivalReminders()).toMatchObject({ sent: 1 });
+    expect(mocks.db.arrivalPushDelivery.createMany).toHaveBeenCalledWith({
+      data: { subscriptionId: "device", bookingKey: "manual:returning-guest", arrivalDate: new Date("2027-01-01T00:00:00Z") },
+      skipDuplicates: true,
+    });
+    expect(mocks.send).toHaveBeenCalledWith({ id: "device" }, expect.objectContaining({
+      url: expect.stringContaining("from=2027-01-01&to=2027-01-01"), tag: "arrival-manual:returning-guest-2027-01-01",
+    }), 46800);
   });
   it("does not send a duplicate when another run owns or completed the delivery", async () => {
     mocks.db.arrivalPushDelivery.updateMany.mockResolvedValue({ count: 0 });

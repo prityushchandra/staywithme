@@ -101,16 +101,26 @@ export function splitStayByMonth(
   checkOut: Date,
   total: number
 ): Map<string, { nights: number; amount: number }> {
+  return splitStaysByMonth([{ checkIn, checkOut }], total);
+}
+
+export function splitStaysByMonth(
+  stays: readonly { checkIn: Date; checkOut: Date }[],
+  total: number
+): Map<string, { nights: number; amount: number }> {
+  if (!stays.length) throw new Error("At least one stay is required to allocate revenue.");
   const nightsByMonth = new Map<string, number>();
-  for (const t of eachNight(checkIn, checkOut)) {
-    const key = monthKeyOf(t);
-    nightsByMonth.set(key, (nightsByMonth.get(key) ?? 0) + 1);
+  for (const stay of stays) {
+    for (const t of eachNight(stay.checkIn, stay.checkOut)) {
+      const key = monthKeyOf(t);
+      nightsByMonth.set(key, (nightsByMonth.get(key) ?? 0) + 1);
+    }
   }
 
   // A same-day (or malformed) stay still counts as one night in its check-in
   // month, matching how stayNights clamps.
   if (nightsByMonth.size === 0) {
-    return new Map([[monthKeyOf(floorDayUtc(checkIn)), { nights: 1, amount: total }]]);
+    return new Map([[monthKeyOf(floorDayUtc(stays[0].checkIn)), { nights: 1, amount: total }]]);
   }
 
   const totalNights = [...nightsByMonth.values()].reduce((a, b) => a + b, 0);

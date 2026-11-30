@@ -648,7 +648,7 @@ model BotConversation {
 
 // A booking the admin records directly (a walk-in / phone / WhatsApp deal, or an
 // Airbnb reservation whose payout we log manually since Airbnb's iCal never
-// carries the amount). Blocks its dates via a linked AvailabilityBlock.
+// carries the amount). Each actual stay has its own calendar block.
 model OfflineBooking {
   id        String  @id @default(cuid())
   listingId String
@@ -658,6 +658,7 @@ model OfflineBooking {
   guestPhone String?
   guests     Int     @default(1)
 
+  // Outer bounds for sorting. When stays exist, gaps are neither booked nor billed.
   checkIn  DateTime // UTC midnight, inclusive
   checkOut DateTime // UTC midnight, exclusive
 
@@ -673,7 +674,7 @@ model OfflineBooking {
   // (WhatsApp) without an admin session. Set on creation.
   publicToken String? @unique
 
-  // The AvailabilityBlock created for these dates (so cancel can free them).
+  // The first stay's block; additional ranges and their blocks live in stays.
   blockId     String?
   createdById String?
 
@@ -682,10 +683,23 @@ model OfflineBooking {
 
   receipts     Receipt[]
   guestDetails OfflineBookingGuest[]
+  stays        OfflineBookingStay[]
 
   @@index([listingId])
   @@index([source])
   @@index([status])
+  @@index([checkIn])
+}
+
+model OfflineBookingStay {
+  id        String         @id @default(cuid())
+  bookingId String
+  booking   OfflineBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  checkIn   DateTime
+  checkOut  DateTime
+  blockId   String?        @unique
+
+  @@unique([bookingId, checkIn, checkOut])
   @@index([checkIn])
 }
 

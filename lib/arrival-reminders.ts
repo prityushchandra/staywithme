@@ -60,7 +60,13 @@ export async function runArrivalReminders(now = new Date()) {
   const where = { status: "CONFIRMED", checkIn: { gte: arrivalDate, lt: new Date(arrivalDate.getTime() + DAY_MS) } };
   const [guest, manual] = await Promise.all([
     prisma.booking.findMany({ where, select: ARRIVAL_SELECT }),
-    prisma.offlineBooking.findMany({ where, select: ARRIVAL_SELECT }),
+    prisma.offlineBooking.findMany({
+      where: { status: "CONFIRMED", OR: [
+        { stays: { some: { checkIn: where.checkIn } } },
+        { stays: { none: {} }, checkIn: where.checkIn },
+      ] },
+      select: ARRIVAL_SELECT,
+    }),
   ]);
   const arrivals: Arrival[] = [
     ...guest.map((booking) => ({ ...booking, kind: "guest" as const })),

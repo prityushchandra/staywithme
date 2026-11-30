@@ -2,6 +2,7 @@ import React from "react";
 import { Document, Page, View, Text, StyleSheet, type DocumentProps } from "@react-pdf/renderer";
 import { formatINR } from "@/lib/pricing";
 import { registerReceiptFonts, RECEIPT_FONT } from "@/lib/receipt-fonts";
+import { totalStayNights, type BookingStay } from "@/lib/booking-stays";
 
 registerReceiptFonts();
 
@@ -14,6 +15,7 @@ export interface BookingReceiptData {
   city: string;
   checkIn: Date;
   checkOut: Date;
+  dateRanges?: readonly BookingStay[];
   checkInTime: string | null;
   checkOutTime: string | null;
   nights: number;
@@ -55,6 +57,8 @@ function fmtDate(d: Date) {
 }
 
 export function BookingReceiptPdf(d: BookingReceiptData): React.ReactElement<DocumentProps> {
+  const stays = d.dateRanges?.length ? d.dateRanges : [{ checkIn: d.checkIn, checkOut: d.checkOut }];
+  const nights = d.dateRanges?.length ? totalStayNights(stays) : d.nights;
   return (
     <Document title={`Receipt ${d.number}`}>
       <Page size="A4" style={s.page}>
@@ -93,20 +97,25 @@ export function BookingReceiptPdf(d: BookingReceiptData): React.ReactElement<Doc
 
         <View style={s.section}>
           <Text style={s.secLabel}>DATES</Text>
-          <View style={{ flexDirection: "row" }}>
-            <View style={[s.dateBox, { marginRight: 10 }]}>
-              <Text style={s.muted}>Check-in</Text>
-              <Text style={{ fontSize: 13, fontWeight: "bold", marginTop: 3 }}>{fmtDate(d.checkIn)}</Text>
-              <Text style={{ marginTop: 2 }}>{d.checkInTime || "—"}</Text>
+          {stays.map((stay, index) => (
+            <View key={index} wrap={false} style={index > 0 ? { marginTop: 10 } : {}}>
+              {stays.length > 1 && <Text style={[s.muted, { marginBottom: 5 }]}>Stay {index + 1}</Text>}
+              <View style={{ flexDirection: "row" }}>
+                <View style={[s.dateBox, { marginRight: 10 }]}>
+                  <Text style={s.muted}>Check-in</Text>
+                  <Text style={{ fontSize: 13, fontWeight: "bold", marginTop: 3 }}>{fmtDate(stay.checkIn)}</Text>
+                  <Text style={{ marginTop: 2 }}>{d.checkInTime || "—"}</Text>
+                </View>
+                <View style={s.dateBox}>
+                  <Text style={s.muted}>Check-out</Text>
+                  <Text style={{ fontSize: 13, fontWeight: "bold", marginTop: 3 }}>{fmtDate(stay.checkOut)}</Text>
+                  <Text style={{ marginTop: 2 }}>{d.checkOutTime || "—"}</Text>
+                </View>
+              </View>
             </View>
-            <View style={s.dateBox}>
-              <Text style={s.muted}>Check-out</Text>
-              <Text style={{ fontSize: 13, fontWeight: "bold", marginTop: 3 }}>{fmtDate(d.checkOut)}</Text>
-              <Text style={{ marginTop: 2 }}>{d.checkOutTime || "—"}</Text>
-            </View>
-          </View>
+          ))}
           <View style={s.kv}>
-            <Text style={s.muted}>{d.nights} night{d.nights === 1 ? "" : "s"}</Text>
+            <Text style={s.muted}>{nights} night{nights === 1 ? "" : "s"}{stays.length > 1 ? " total" : ""}</Text>
             <Text style={s.muted}>{d.guests} guest{d.guests === 1 ? "" : "s"}</Text>
           </View>
         </View>

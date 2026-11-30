@@ -8,10 +8,12 @@ import {
   icalNightsByMonth,
   monthKeyOf,
   splitStayByMonth,
+  splitStaysByMonth,
   todayInIndia,
 } from "@/lib/pnl-compute";
 import { isExpenseType, PNL_EXPENSE_NATURE, type ExpenseType } from "@/lib/expenses";
 import { ICAL_RESERVED_NOTE } from "@/lib/ical";
+import { getBookingStays } from "@/lib/booking-stays";
 
 // Profit & Loss data model. Everything is in MINOR units (paise).
 //
@@ -131,7 +133,7 @@ export async function getPnlData(): Promise<PnlData> {
     }),
     prisma.offlineBooking.findMany({
       where: { status: "CONFIRMED" },
-      select: { listingId: true, checkIn: true, checkOut: true, totalPrice: true, source: true },
+      select: { listingId: true, checkIn: true, checkOut: true, totalPrice: true, source: true, stays: { select: { checkIn: true, checkOut: true } } },
     }),
     prisma.onlineEarning.findMany({ select: { listingId: true, month: true, amount: true } }),
     // Staff pay lives on StaffMonth (per staff, per month). The older
@@ -168,7 +170,7 @@ export async function getPnlData(): Promise<PnlData> {
   }));
   const offlineStays = offlineBookings.map((b) => ({
     booking: b,
-    parts: splitStayByMonth(b.checkIn, b.checkOut, Math.max(0, b.totalPrice)),
+    parts: splitStaysByMonth(getBookingStays(b), Math.max(0, b.totalPrice)),
   }));
 
   // Hidden future activity must not push historical rows out of the window.
@@ -264,7 +266,7 @@ export async function getPnlData(): Promise<PnlData> {
         c.nightsOffline += part.nights;
       }
     }
-    markRecorded(b.listingId, b.checkIn, b.checkOut);
+    for (const stay of getBookingStays(b)) markRecorded(b.listingId, stay.checkIn, stay.checkOut);
   }
   for (const e of onlineEarnings) {
     const c = cell(e.listingId, e.month);

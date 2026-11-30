@@ -1,23 +1,24 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as createBooking } from "./route";
-import { PATCH } from "./[id]/route";
+import { DELETE as deleteBooking, PATCH } from "./[id]/route";
 import { POST as uploadId } from "./[id]/guests/route";
 import { GET as readManualId } from "./docs/[docId]/route";
 import { GET as readGuestId } from "../bookings/docs/[docId]/route";
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), addBlock: vi.fn(),
+  auth: vi.fn(),
   db: {
     $transaction: vi.fn(), $queryRaw: vi.fn(),
     listing: { findUnique: vi.fn() },
-    offlineBooking: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    offlineBooking: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    offlineBookingStay: { createMany: vi.fn(), deleteMany: vi.fn() },
     offlineBookingGuest: { findUnique: vi.fn(), findMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
     offlineBookingGuestDocument: { upsert: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
     bookingGuest: { findUnique: vi.fn() },
     bookingGuestDocument: { findUnique: vi.fn() },
-    availabilityBlock: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), create: vi.fn(), deleteMany: vi.fn(), delete: vi.fn() },
-    receipt: { create: vi.fn(), update: vi.fn() },
+    availabilityBlock: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), create: vi.fn(), createMany: vi.fn(), deleteMany: vi.fn(), delete: vi.fn() },
+    receipt: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
   },
 }));
 
@@ -28,10 +29,6 @@ vi.mock("next/server", async (importOriginal) => ({
   ...await importOriginal<typeof import("next/server")>(), after: vi.fn(),
 }));
 vi.mock("@/lib/memo", () => ({ clearMemo: vi.fn() }));
-vi.mock("@/lib/availability", () => ({
-  addBlock: mocks.addBlock,
-  toUtcDate: (value: string) => new Date(`${value}T00:00:00Z`),
-}));
 vi.mock("@/lib/receipts", () => ({
   withReceiptNumber: async (save: (number: string) => Promise<unknown>) => ({
     result: await save("SWM-TEST-0001"), receiptNumber: "SWM-TEST-0001",
@@ -79,7 +76,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   const db = mocks.db;
   mocks.auth.mockResolvedValue({ user: { id: "configured-test-admin", isAdmin: true } });
-  mocks.addBlock.mockResolvedValue({ ok: true, block: { id: booking.blockId } });
   db.$transaction.mockImplementation(async (work: (tx: typeof db) => Promise<unknown>) => work(db));
   db.listing.findUnique.mockResolvedValue(booking.listing);
   db.offlineBooking.findUnique.mockResolvedValue(booking);
@@ -148,6 +144,129 @@ describe("manual booking flat changes", () => {
   });
 });
 
+describe("multi-range manual bookings", () => {
+  const dateRanges = [
+    { checkIn: "2025-10-01", checkOut: "2025-10-03" },
+    { checkIn: "2025-10-10", checkOut: "2025-10-13" },
+  ];
+  const stays = dateRanges.map((range, index) => ({
+    checkIn: new Date(range.checkIn), checkOut: new Date(range.checkOut),
+    blockId: index === 0 ? booking.blockId : "second-block",
+  }));
+  const multiBooking = { ...booking, checkOut: stays[1].checkOut, stays };
+  const blocks = stays.map((stay) => ({ id: stay.blockId, startDate: stay.checkIn, endDate: stay.checkOut }));
+  const serialized = stays.map(({ checkIn, checkOut }) => ({ checkIn: checkIn.toISOString(), checkOut: checkOut.toISOString() }));
+
+  function existingBooking() {
+    mocks.db.offlineBooking.findUnique.mockResolvedValue(multiBooking);
+    mocks.db.availabilityBlock.findMany.mockImplementation(async ({ where }: { where: { id?: { in?: string[] } } }) => {
+      const ids = where.id?.in;
+      return ids ? blocks.filter((block) => ids.includes(block.id)) : [];
+    });
+  }
+
+  it("creates one booking and receipt with distinct holds and one agreed total, in date order", async () => {
+    const response = await createBooking(jsonRequest({ ...createInput, dateRanges: [...dateRanges].reverse() }));
+    expect(response.status).toBe(201);
+    expect(mocks.db.offlineBooking.create).toHaveBeenCalledOnce();
+    expect(mocks.db.receipt.create).toHaveBeenCalledOnce();
+    const data = mocks.db.offlineBooking.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ checkIn: stays[0].checkIn, checkOut: stays[1].checkOut, totalPrice: 100000, amountPaid: 100000 });
+    expect(data.stays.createMany.data).toHaveLength(2);
+    expect(data.stays.createMany.data.map(({ blockId }: { blockId: string }) => blockId)).toEqual(
+      mocks.db.availabilityBlock.createMany.mock.calls[0][0].data.map(({ id }: { id: string }) => id));
+    expect(data.blockId).toBe(data.stays.createMany.data[0].blockId);
+    expect(mocks.db.availabilityBlock.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      OR: stays.map((stay) => ({ startDate: { lt: stay.checkOut }, endDate: { gt: stay.checkIn } })),
+    }) }));
+    expect(mocks.db.receipt.create.mock.calls[0][0].data.data).toMatchObject({ dateRanges: serialized, totalPrice: 100000 });
+    expect(mocks.db.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: "Serializable" }));
+  });
+
+  it("rejects self-overlap even with override, before creating any holds", async () => {
+    const response = await createBooking(jsonRequest({
+      ...createInput, override: true, dateRanges: [dateRanges[0], { checkIn: "2025-10-02", checkOut: "2025-10-05" }],
+    }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain("overlap");
+    expect(mocks.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("reports a conflict in a later range without leaving a partial booking", async () => {
+    const conflict = { startDate: stays[1].checkIn, endDate: stays[1].checkOut, kind: "BOOKING", guestName: "Another guest" };
+    mocks.db.availabilityBlock.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([conflict]);
+    const response = await createBooking(jsonRequest({ ...createInput, dateRanges }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ conflict: true, conflicts: [expect.objectContaining({ guestName: "Another guest" })] });
+    expect(mocks.db.availabilityBlock.createMany).not.toHaveBeenCalled();
+    expect(mocks.db.offlineBooking.create).not.toHaveBeenCalled();
+    expect(mocks.db.receipt.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps all holds when editing amounts and updates the complete receipt", async () => {
+    existingBooking();
+    expect((await PATCH(jsonRequest({ totalPrice: 1250, amountPaid: 1000 }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: blocks.map((block) => block.id) } } }));
+    expect(mocks.db.availabilityBlock.createMany).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.deleteMany).not.toHaveBeenCalled();
+    expect(mocks.db.receipt.update.mock.calls[0][0].data.data).toMatchObject({ dateRanges: serialized, totalPrice: 125000, due: 25000 });
+  });
+
+  it("moves every range to the chosen flat and releases all previous holds", async () => {
+    existingBooking();
+    expect((await PATCH(jsonRequest({ listingId: "another-flat", dateRanges }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.deleteMany).toHaveBeenCalledWith({ where: { id: { in: blocks.map((block) => block.id) } } });
+    const holds = mocks.db.availabilityBlock.createMany.mock.calls[0][0].data;
+    expect(holds).toHaveLength(2);
+    holds.forEach((hold: { listingId: string }) => expect(hold.listingId).toBe("another-flat"));
+    expect(mocks.db.offlineBookingStay.createMany.mock.calls[0][0].data).toEqual(holds.map((hold: { id: string; startDate: Date; endDate: Date }) => ({
+      bookingId: booking.id, checkIn: hold.startDate, checkOut: hold.endDate, blockId: hold.id,
+    })));
+  });
+
+  it("converts an existing single-range booking to several stays and back without stale holds", async () => {
+    mocks.db.availabilityBlock.findMany.mockResolvedValueOnce([blocks[0]]).mockResolvedValueOnce([]);
+    expect((await PATCH(jsonRequest({ dateRanges }), params())).status).toBe(200);
+    expect(mocks.db.offlineBookingStay.createMany.mock.calls[0][0].data).toHaveLength(2);
+    expect(mocks.db.availabilityBlock.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [booking.blockId] } } });
+    existingBooking();
+    mocks.db.offlineBookingStay.createMany.mockClear();
+    expect((await PATCH(jsonRequest({ dateRanges: [dateRanges[0]] }), params())).status).toBe(200);
+    expect(mocks.db.offlineBookingStay.deleteMany).toHaveBeenCalledWith({ where: { bookingId: booking.id } });
+    expect(mocks.db.offlineBookingStay.createMany).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.createMany.mock.lastCall![0].data).toHaveLength(1);
+    expect(mocks.db.availabilityBlock.deleteMany).toHaveBeenLastCalledWith({ where: { id: { in: blocks.map((block) => block.id) } } });
+  });
+
+  it("cancels every range while retaining the dates, then recreates their holds on reactivation", async () => {
+    existingBooking();
+    expect((await PATCH(jsonRequest({ status: "CANCELLED" }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.deleteMany).toHaveBeenCalledWith({ where: { id: { in: blocks.map((block) => block.id) } } });
+    const cancelledStays = stays.map((stay) => ({ ...stay, blockId: null }));
+    expect(mocks.db.offlineBookingStay.createMany).toHaveBeenCalledWith({ data: cancelledStays.map((stay) => ({ bookingId: booking.id, ...stay })) });
+    expect(mocks.db.availabilityBlock.createMany).not.toHaveBeenCalled();
+    mocks.db.offlineBooking.findUnique.mockResolvedValue({ ...multiBooking, status: "CANCELLED", blockId: null, stays: cancelledStays });
+    expect((await PATCH(jsonRequest({ status: "CONFIRMED" }), params())).status).toBe(200);
+    expect(mocks.db.availabilityBlock.createMany.mock.calls[0][0].data).toHaveLength(2);
+  });
+
+  it("does not collapse a multi-range booking when a legacy client edits the outer bounds", async () => {
+    existingBooking();
+    expect((await PATCH(jsonRequest({ checkOut: "2025-10-20" }), params())).status).toBe(400);
+    expect(mocks.db.offlineBooking.update).not.toHaveBeenCalled();
+  });
+
+  it("deletes the receipt, booking and only its own linked calendar blocks", async () => {
+    existingBooking();
+    expect((await deleteBooking(new Request("http://localhost"), params())).status).toBe(200);
+    expect(mocks.db.receipt.deleteMany).toHaveBeenCalledWith({ where: { offlineBookingId: booking.id } });
+    expect(mocks.db.offlineBooking.delete).toHaveBeenCalledWith({ where: { id: booking.id } });
+    expect(mocks.db.availabilityBlock.deleteMany).toHaveBeenCalledWith({ where: {
+      id: { in: blocks.map((block) => block.id) }, listingId: booking.listingId, kind: "BOOKING",
+    } });
+  });
+});
+
 describe("manual guest documents are admin-only", () => {
   it.each([null, { user: { id: "guest-account", isAdmin: false } }])(
     "rejects unauthorized uploads, reads and metadata changes before touching the database",
@@ -179,7 +298,7 @@ describe("manual booking guest metadata", () => {
         guestDetails: { create: [{ position: 0, name: "Primary Guest" }, { position: 1, name: "Companion" }] },
       }),
     }));
-    expect(mocks.addBlock.mock.calls[0][0]).not.toHaveProperty("guestDetails");
+    expect(mocks.db.availabilityBlock.create.mock.calls[0][0].data).not.toHaveProperty("guestDetails");
     expect(mocks.db.receipt.create).toHaveBeenCalledOnce();
   });
 
@@ -195,7 +314,7 @@ describe("manual booking guest metadata", () => {
       ...createInput, guestDetails: [{ position: 2, name: "Outside count" }],
     }));
     expect(response.status).toBe(400);
-    expect(mocks.addBlock).not.toHaveBeenCalled();
+    expect(mocks.db.availabilityBlock.create).not.toHaveBeenCalled();
     expect(mocks.db.$transaction).not.toHaveBeenCalled();
   });
 

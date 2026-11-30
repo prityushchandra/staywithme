@@ -204,7 +204,12 @@ describe("unified booking search", () => {
       checkIn: { lt: new Date("2025-11-01T00:00:00Z") },
       checkOut: { gt: new Date("2025-10-01T00:00:00Z"), lte: new Date("2026-11-15T00:00:00Z") },
     };
-    expect(db.offlineBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: shared }));
+    expect(db.offlineBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      listingId: listing.id, status: "CANCELLED", AND: [{ OR: [
+        { stays: { none: {} }, checkIn: shared.checkIn, checkOut: shared.checkOut },
+        { stays: { some: { checkIn: shared.checkIn, checkOut: shared.checkOut } } },
+      ] }],
+    } }));
     expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { ...shared, NOT: { source: "ONLINE", status: "PENDING" } },
     }));
@@ -233,8 +238,16 @@ describe("unified booking search", () => {
       },
     });
     expect(db.offlineBooking.findMany).toHaveBeenCalledWith({
-      select: { id: true, checkIn: true, checkOut: true },
-      where: { ...common, OR: [{ guestName: name }, { guestDetails: { some: { name } } }] },
+      select: { id: true, checkIn: true, checkOut: true, stays: {
+        where: { checkOut: common.checkOut }, select: { checkIn: true, checkOut: true }, orderBy: { checkIn: "asc" },
+      } },
+      where: {
+        listingId: listing.id, OR: [{ guestName: name }, { guestDetails: { some: { name } } }],
+        AND: [{ OR: [
+          { stays: { none: {} }, checkOut: common.checkOut },
+          { stays: { some: { checkOut: common.checkOut } } },
+        ] }],
+      },
     });
     expect(html).toContain('name="guest"');
     expect(html).toContain('value="maYa"');
@@ -261,7 +274,10 @@ describe("unified booking search", () => {
       kind: "search", searchParams: Promise.resolve({ view: "upcoming", source: "MANUAL", from: "2026-11-14" }),
     }));
     expect(db.offlineBooking.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      where: { checkOut: { gt: new Date("2026-11-15T00:00:00Z") } },
+      where: { AND: [{ OR: [
+        { stays: { none: {} }, checkOut: { gt: new Date("2026-11-15T00:00:00Z") } },
+        { stays: { some: { checkOut: { gt: new Date("2026-11-15T00:00:00Z") } } } },
+      ] }] },
     }));
     expect(html).toContain("Manual Primary");
   });
@@ -314,6 +330,46 @@ describe("unified booking search", () => {
     expect(articles[2]).toContain("Account Full Name");
     expect(articles[3]).toContain("Manual Primary");
     expect(db.booking.findMany.mock.calls[0][0].where.checkOut).toBeUndefined();
+  });
+
+  it("shows every selected range, counts only its nights and sorts by the next actual stay", async () => {
+    const stays = [
+      { checkIn: manualBooking.checkIn, checkOut: manualBooking.checkOut, blockId: "first-hold" },
+      { checkIn: new Date("2026-11-25"), checkOut: new Date("2026-11-27"), blockId: "second-hold" },
+    ];
+    db.offlineBooking.findMany.mockResolvedValue([{ ...manualBooking, checkOut: stays[1].checkOut, stays }]);
+    db.booking.findMany.mockResolvedValue([{
+      ...booking, checkIn: new Date("2026-11-16"), checkOut: new Date("2026-11-18"),
+    }]);
+    const html = renderToStaticMarkup(await AdminBookingsPage({ kind: "search", searchParams: Promise.resolve({}) }));
+    const articles = html.match(/<article[\s\S]*?<\/article>/g)!;
+    expect(articles[0]).toContain('data-booking-kind="guest"');
+    expect(articles[1]).toContain("Stay 1");
+    expect(articles[1]).toContain("Stay 2");
+    expect(articles[1]).toContain("5 nights");
+    expect(articles[1]).toContain("Oct 2, 2025");
+    expect(articles[1]).toContain("Nov 27, 2026");
+    expect(db.manualEdit).toHaveBeenCalledWith(expect.objectContaining({ booking: expect.objectContaining({
+      stays: stays.map((stay) => ({ ...stay, checkIn: stay.checkIn.toISOString(), checkOut: stay.checkOut.toISOString() })),
+    }) }));
+    const message = [...html.matchAll(/href="(https:\/\/wa\.me\/[^\"]+)"/g)]
+      .map((match) => new URL(match[1].replaceAll("&amp;", "&")).searchParams.get("text"))
+      .find((text) => text?.startsWith("Stay 1"));
+    expect(message).toContain("Stay 2\ncheckin: Nov 25, 2026");
+    expect(message).toContain("no. of days: 5");
+  });
+
+  it("keeps past-stay search order after loading all dates of a returning booking", async () => {
+    const past = { checkIn: new Date("2026-11-08"), checkOut: new Date("2026-11-10") };
+    const future = { checkIn: new Date("2026-11-25"), checkOut: new Date("2026-11-27") };
+    const returning = { ...manualBooking, checkIn: past.checkIn, checkOut: future.checkOut };
+    db.offlineBooking.findMany.mockResolvedValueOnce([{ ...returning, stays: [past] }])
+      .mockResolvedValueOnce([{ ...returning, stays: [past, future] }]);
+    db.booking.findMany.mockResolvedValue([booking]);
+    const html = renderToStaticMarkup(await AdminBookingsPage({ kind: "search", searchParams: Promise.resolve({ view: "past" }) }));
+    const articles = html.match(/<article[\s\S]*?<\/article>/g)!;
+    expect(articles[0]).toContain("Manual Primary");
+    expect(articles[1]).toContain("Account Full Name");
   });
 });
 

@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { DateRangePicker } from "@/components/date-range-picker";
+import { BookingDateRanges } from "@/components/admin/booking-date-ranges";
+import { bookingStaysSchema } from "@/lib/booking-stays";
 import { SendReceiptButton } from "@/components/admin/send-receipt-button";
 import { BOOKING_RECEIPT_MESSAGE, bookingReceiptFileName } from "@/lib/receipt-share";
 import { guestWhatsAppHref } from "@/lib/guest-messages";
@@ -54,8 +55,8 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
     guestName: "",
     guestPhone: "",
     guests: 1,
-    checkIn: "",
-    checkOut: "",
+    dateRanges: [{ checkIn: "", checkOut: "" }],
+    multipleRanges: false,
     totalPrice: "",
     amountPaid: "",
     source: "OFFLINE",
@@ -88,7 +89,7 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
   }
 
   function resetForm() {
-    setForm((current) => ({ ...current, guestName: "", guestPhone: "", guests: 1, checkIn: "", checkOut: "", totalPrice: "", amountPaid: "", note: "" }));
+    setForm((current) => ({ ...current, guestName: "", guestPhone: "", guests: 1, dateRanges: [{ checkIn: "", checkOut: "" }], multipleRanges: false, totalPrice: "", amountPaid: "", note: "" }));
     setGuestDrafts([]);
     setUploadFailures([]);
     setError("");
@@ -126,10 +127,14 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
     setError("");
     setSuccess(null);
 
-    if (!form.checkIn || !form.checkOut) {
-      setError("Select check-in and check-out dates.");
+    const parsedStays = bookingStaysSchema.safeParse(form.dateRanges);
+    if (!parsedStays.success) {
+      setError(parsedStays.error.issues[0].message);
       return;
     }
+    const dateRanges = parsedStays.data;
+    const checkIn = dateRanges[0].checkIn;
+    const checkOut = dateRanges[dateRanges.length - 1].checkOut;
     let guests: ReturnType<typeof offlineGuestPayload>;
     try {
       guests = offlineGuestPayload(guestDrafts, Number(form.guests), form.guestName);
@@ -145,6 +150,7 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          checkIn, checkOut, dateRanges,
           guests: Number(form.guests) || 1,
           totalPrice: Number(form.totalPrice),
           amountPaid: Number(form.amountPaid || 0),
@@ -164,11 +170,11 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
       }
       setSuccess({
         id: data.id, receiptNumber: data.receiptNumber, receiptUrl: data.receiptUrl,
-        fileName: bookingReceiptFileName(form.guestName, new Date(`${form.checkIn}T00:00:00Z`)),
+        fileName: bookingReceiptFileName(form.guestName, new Date(`${checkIn}T00:00:00Z`)),
         chatLink: guestWhatsAppHref(form.guestPhone, BOOKING_RECEIPT_MESSAGE),
         searchHref: `/admin/booking-search?${new URLSearchParams({
           source: "MANUAL", flat: form.listingId, guest: form.guestName,
-          from: form.checkIn, to: form.checkOut,
+          from: checkIn, to: checkOut,
         })}`,
       });
       setConflicts(null);
@@ -224,15 +230,13 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
           </div>
           <div className="space-y-2 md:col-span-2">
             <Label>Dates</Label>
-            <DateRangePicker
-              variant="card"
-              checkIn={form.checkIn}
-              checkOut={form.checkOut}
+            <BookingDateRanges
+              ranges={form.dateRanges}
+              multiple={form.multipleRanges}
+              onMultipleChange={(multipleRanges) => { setForm((current) => ({ ...current, multipleRanges })); setConflicts(null); }}
               blockedRanges={blockedRanges}
-              allowBlocked
-              allowPast
-              onChange={(checkIn, checkOut) => {
-                setForm((c) => ({ ...c, checkIn, checkOut }));
+              onChange={(dateRanges) => {
+                setForm((c) => ({ ...c, dateRanges }));
                 setConflicts(null);
               }}
             />
@@ -243,7 +247,7 @@ export function OfflineBookingForm({ listings }: { listings: OfflineBookingListi
             </p>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="totalPrice">Total price (₹)</Label>
+            <Label htmlFor="totalPrice">{form.multipleRanges ? "Total price for all ranges (₹)" : "Total price (₹)"}</Label>
             <Input id="totalPrice" type="number" inputMode="decimal" min={0} step="0.01" placeholder="0" value={form.totalPrice} onChange={(e) => setField("totalPrice", e.target.value)} required />
           </div>
           <div className="space-y-2">

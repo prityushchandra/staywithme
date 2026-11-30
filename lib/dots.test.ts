@@ -1,5 +1,11 @@
-import { describe, it, expect } from "vitest";
-import { cleanDays, dayStatuses, daysInMonth, isValidMonth, markableThrough, monthStartMs } from "./dots";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { cleanDays, dayStatuses, daysInMonth, getDotMonthData, isValidMonth, markableThrough, monthStartMs } from "./dots";
+
+const db = vi.hoisted(() => ({
+  listing: { findMany: vi.fn() }, availabilityBlock: { findMany: vi.fn() },
+  booking: { findMany: vi.fn() }, offlineBooking: { findMany: vi.fn() }, listingDotMonth: { findMany: vi.fn() },
+}));
+vi.mock("@/lib/db", () => ({ prisma: db }));
 
 const utc = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const blk = (from: string, to: string, kind: string) => ({
@@ -12,6 +18,28 @@ const soldRange = (from: string, to: string) => {
   for (let t = utc(from).getTime(); t < utc(to).getTime(); t += 86_400_000) out.add(t);
   return out;
 };
+
+describe("multi-range sold days", () => {
+  beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers(); vi.setSystemTime(utc("2026-08-25")); });
+  afterEach(() => { vi.useRealTimers(); });
+  it("marks only occupied nights as sold, leaving the gap available for the dot marker", async () => {
+    db.listing.findMany.mockResolvedValue([{ id: "flat", title: "Example", flatNumber: null, block: null, createdAt: utc("2026-01-01") }]);
+    db.availabilityBlock.findMany.mockResolvedValue([]);
+    db.booking.findMany.mockResolvedValue([]);
+    db.listingDotMonth.findMany.mockResolvedValue([]);
+    db.offlineBooking.findMany.mockResolvedValue([{
+      listingId: "flat", checkIn: utc("2026-08-10"), checkOut: utc("2026-08-22"),
+      stays: [
+        { checkIn: utc("2026-08-10"), checkOut: utc("2026-08-12") },
+        { checkIn: utc("2026-08-20"), checkOut: utc("2026-08-22") },
+      ],
+    }]);
+    const { statuses } = await getDotMonthData("2026-08");
+    expect(statuses.flat.slice(9, 21)).toEqual([
+      "sold", "sold", "open", "open", "open", "open", "open", "open", "open", "open", "sold", "sold",
+    ]);
+  });
+});
 
 describe("month helpers", () => {
   it("knows how long each month is", () => {

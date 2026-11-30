@@ -111,6 +111,26 @@ function hide(index = 1) {
 }
 
 describe("month-aware listed-only P&L", () => {
+  it("counts multi-range manual stays only on selected nights and leaves gaps for other reservations", async () => {
+    hide();
+    fixture.bookings = [];
+    fixture.earnings = [];
+    fixture.blocks = [{ listingId: "visible", startDate: utc("2026-11-10"), endDate: utc("2026-11-12"), kind: "ICAL", note: ICAL_RESERVED_NOTE }];
+    mocks.offlineBooking.findMany.mockResolvedValue([{
+      listingId: "visible", checkIn: utc("2026-10-31"), checkOut: utc("2026-12-04"), totalPrice: 100001, source: "OFFLINE",
+      stays: [
+        { checkIn: utc("2026-10-31"), checkOut: utc("2026-11-02") },
+        { checkIn: utc("2026-12-01"), checkOut: utc("2026-12-04") },
+      ],
+    }]);
+    const result = await getPnlData();
+    const flat = result.rows.filter((row) => row.listingId === "visible");
+    expect(flat.find((row) => row.month === "2026-10")).toMatchObject({ revenueOffline: 20000, nightsOffline: 1 });
+    expect(flat.find((row) => row.month === "2026-11")).toMatchObject({ revenueOffline: 20000, nightsOffline: 1, nightsOnline: 2 });
+    expect(flat.find((row) => row.month === "2026-12")).toMatchObject({ revenueOffline: 60001, nightsOffline: 3 });
+    expect(summarize(flat)).toMatchObject({ revenueOffline: 100001, nightsOffline: 5 });
+  });
+
   it("counts confirmed Razorpay and WhatsApp guest stays alongside manual bookings, not pending or cancelled payments", async () => {
     hide();
     fixture.earnings = [];
